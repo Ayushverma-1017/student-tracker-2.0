@@ -1,0 +1,32 @@
+{
+  "users": [
+    {
+      "id": "3fdaab7c-a78e-4ac1-b7d3-0b9236c4288e",
+      "username": "asdf",
+      "email": "nikhilsinha185@gmail.com",
+      "displayName": "asdf",
+      "password": "$2a$10$yBWiLBJNK3sb8W8y8vqECu.zuaxfnVVP5xQRtW3INiFXra9bzWfQa",
+      "theme": "dark",
+      "createdAt": "2026-03-06T13:57:08.847Z"
+    },
+    {
+      "id": "f897b2d6-e21d-4261-9ba7-771d8bf9e1ef",
+      "username": "testuser123",
+      "email": "test@test.com",
+      "displayName": "Test User",
+      "password": "$2a$10$GOphqo/6oenQSC9qHGRXVusB96re9PzUAcx9yQxMGdSFEdewIHHre",
+      "theme": "dark",
+      "createdAt": "2026-03-09T21:49:31.940Z"
+    },
+    {
+      "id": "6ac90103-ca9a-4fb7-b2d4-b4d22c317413",
+      "username": "newuser456",
+      "email": "new@test.com",
+      "displayName": "New User",
+      "password": "$2a$10$cVAu4PNISvWSGD1o.sWkgeI2D7PchDhRAr2WqUM6re3X0ub4F4Psa",
+      "theme": "dark",
+      "createdAt": "2026-03-09T21:55:55.578Z"
+    }
+  ],
+  "studyLogs": []
+}
