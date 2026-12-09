@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend } from 'chart.js';
 import { Bar, Pie } from 'react-chartjs-2';
 import './App.css';
@@ -81,210 +81,31 @@ function getLongestStreak(logs) {
   return longest;
 }
 
-async function readResponse(response) {
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(data.error || 'Request failed. Please try again.');
-    error.status = response.status;
-    throw error;
-  }
-  return data;
+const THEME_KEY = 'studyTheme:local';
+
+function savedTheme() {
+  const saved = localStorage.getItem(THEME_KEY) || localStorage.getItem('studyTheme:guest') || localStorage.getItem('theme');
+  return saved === 'dark' ? 'dark' : 'light';
 }
 
-async function fetchJson(url, options) {
-  try {
-    return await readResponse(await fetch(url, { credentials: 'same-origin', ...options }));
-  } catch (error) {
-    if (error instanceof TypeError) {
-      throw new Error('Unable to reach the server. Check your connection and try again.');
-    }
-    throw error;
-  }
-}
-
-async function apiRequest(url, options = {}) {
-  const headers = { ...(options.headers || {}) };
-  if (options.body) headers['Content-Type'] = 'application/json';
-  const token = localStorage.getItem('authToken');
-  if (token) headers.Authorization = 'Bearer ' + token;
-  return fetchJson(url, { ...options, headers });
-}
-
-const AuthService = {
-  getToken: () => localStorage.getItem('authToken'),
-  getUser: () => {
-    const user = readJson(localStorage.getItem('currentUser'), null);
-    return user && typeof user === 'object' ? user : null;
-  },
-  saveSession: data => {
-    localStorage.removeItem('authToken');
-    localStorage.setItem('currentUser', JSON.stringify(data));
-    return data;
-  },
-  login: async (email, password) => {
-    const data = await fetchJson('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, password })
-    });
-    return AuthService.saveSession(data.user);
-  },
-  register: async (username, email, password, displayName) => {
-    const data = await fetchJson('/api/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, email, password, displayName })
-    });
-    return AuthService.saveSession(data.user);
-  },
-  getProfile: () => apiRequest('/api/user/profile'),
-  updateProfile: updates => apiRequest('/api/user/profile', {
-    method: 'PUT',
-    body: JSON.stringify(updates)
-  }),
-  getLogs: () => apiRequest('/api/logs'),
-  addLog: data => apiRequest('/api/logs', {
-    method: 'POST',
-    body: JSON.stringify(data)
-  }),
-  deleteLog: id => apiRequest('/api/logs/' + encodeURIComponent(id), { method: 'DELETE' }),
-  logout: async () => {
-    try {
-      await fetchJson('/api/auth/logout', { method: 'POST' });
-    } catch {
-      // Clear the local session even if the API is offline.
-    } finally {
-      localStorage.removeItem('authToken');
-      localStorage.removeItem('currentUser');
-    }
-  }
-};
-
-function themeKey(user) {
-  return 'studyTheme:' + (user?.id || 'guest');
-}
-
-function savedTheme(user) {
-  return localStorage.getItem(themeKey(user)) === 'light' ? 'light' : 'dark';
-}
-
-const Navbar = ({ user, onLoginClick, onLogout, theme, onThemeToggle, stats }) => (
-  <nav className="navbar">
+const Navbar = ({ theme, onThemeToggle }) => (
+  <header className="navbar">
     <div className="navbar-brand">
-      <span className="brand-icon">🎓</span>
+      <span className="brand-icon" aria-hidden="true">ST</span>
       <div className="brand-text">
-        <h1>StudyTracker Pro</h1>
-        <span>Master Your Learning Journey</span>
+        <h1>StudyTracker</h1>
+        <span>Personal study dashboard</span>
       </div>
-    </div>
-    <div className="navbar-stats" aria-label="Study summary">
-      <div className="stat-mini"><span>🔥</span><span>{stats.streak}</span><small>Streak</small></div>
-      <div className="stat-mini"><span>⏰</span><span>{stats.todayHours}h</span><small>Today</small></div>
-      <div className="stat-mini"><span>🏆</span><span>{stats.badges}</span><small>Badges</small></div>
     </div>
     <div className="navbar-actions">
-      {user ? (
-        <>
-          <div className="user-info"><span aria-hidden="true">👤</span><span>{user.displayName || user.username}</span></div>
-          <button className="btn btn-logout" onClick={onLogout}>🚪 Logout</button>
-        </>
-      ) : (
-        <button className="btn btn-login" onClick={onLoginClick}>🔐 Login</button>
-      )}
-      <button className="btn btn-theme" onClick={onThemeToggle} aria-label="Toggle color theme">
-        {theme === 'dark' ? '☀️' : '🌙'}
+      <span className="workspace-pill"><span className="status-dot" /> Saved on this device</span>
+      <button className="btn btn-theme" onClick={onThemeToggle} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
+        <span aria-hidden="true">{theme === 'dark' ? '☀' : '☾'}</span>
+        <span className="theme-button-label">{theme === 'dark' ? 'Light' : 'Dark'} mode</span>
       </button>
     </div>
-  </nav>
+  </header>
 );
-
-const AuthModal = ({ isOpen, onClose, onLogin, onRegister }) => {
-  const [isRegister, setIsRegister] = useState(false);
-  const [formData, setFormData] = useState({ username: '', email: '', password: '', displayName: '' });
-  const [error, setError] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const dialogRef = useRef(null);
-
-  useEffect(() => {
-    if (!isOpen) return undefined;
-    const onKeyDown = event => {
-      if (event.key === 'Escape') onClose();
-      if (event.key === 'Tab') {
-        const controls = [...(dialogRef.current?.querySelectorAll('button:not(:disabled), input:not(:disabled)') || [])];
-        if (!controls.length) return;
-        const first = controls[0];
-        const last = controls[controls.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    dialogRef.current?.querySelector('input')?.focus();
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-
-  const handleSubmit = async event => {
-    event.preventDefault();
-    setError('');
-    setIsSubmitting(true);
-    try {
-      if (isRegister) {
-        await onRegister(formData.username, formData.email, formData.password, formData.displayName);
-      } else {
-        await onLogin(formData.email, formData.password);
-      }
-      onClose();
-    } catch (requestError) {
-      setError(requestError.message);
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div ref={dialogRef} className="modal-content" role="dialog" aria-modal="true" aria-labelledby="auth-title" onClick={event => event.stopPropagation()}>
-        <button className="modal-close" onClick={onClose} aria-label="Close sign in dialog">×</button>
-        <h2 id="auth-title">{isRegister ? 'Create Account' : 'Welcome Back!'}</h2>
-        {error && <div className="error-message" role="alert">{error}</div>}
-        <form onSubmit={handleSubmit}>
-          {isRegister && (
-            <>
-              <input type="text" aria-label="Username" placeholder="Username" autoComplete="username"
-                value={formData.username} onChange={event => setFormData({ ...formData, username: event.target.value })}
-                minLength={3} maxLength={32} required />
-              <input type="text" aria-label="Display name (optional)" placeholder="Display Name (Optional)" maxLength={60}
-                value={formData.displayName} onChange={event => setFormData({ ...formData, displayName: event.target.value })} />
-            </>
-          )}
-          <input type="email" aria-label="Email" placeholder="Email" autoComplete="email"
-            value={formData.email} onChange={event => setFormData({ ...formData, email: event.target.value })} required />
-          <input type="password" aria-label="Password" placeholder="Password"
-            autoComplete={isRegister ? 'new-password' : 'current-password'} value={formData.password}
-            onChange={event => setFormData({ ...formData, password: event.target.value })}
-            minLength={8} maxLength={72} required />
-          <button type="submit" className="btn btn-primary btn-full" disabled={isSubmitting}>
-            {isSubmitting ? 'Please wait…' : isRegister ? '📝 Register' : '🔓 Login'}
-          </button>
-        </form>
-        <p className="auth-switch">
-          {isRegister ? 'Already have an account?' : 'Don’t have an account?'}{' '}
-          <button type="button" disabled={isSubmitting} onClick={() => { setIsRegister(!isRegister); setError(''); }}>
-            {isRegister ? 'Login' : 'Register'}
-          </button>
-        </p>
-      </div>
-    </div>
-  );
-};
-
 const Timer = () => {
   const [time, setTime] = useState(25 * 60);
   const [isRunning, setIsRunning] = useState(false);
@@ -313,19 +134,19 @@ const Timer = () => {
 
   return (
     <div className={'timer-card timer-' + mode}>
-      <h3>🍅 Focus Timer</h3>
+      <h3>Focus session</h3>
       <div className="timer-display" role="timer" aria-live="off">{formatTime(time)}</div>
       <div className="timer-label">{mode === 'focus' ? 'Focus Time' : mode === 'break' ? 'Short Break' : 'Long Break'}</div>
       <div className="timer-controls">
         <button className="btn btn-success" onClick={() => setIsRunning(!isRunning)} disabled={time === 0}>
-          {isRunning ? '⏸️ Pause' : '▶️ Start'}
+          {isRunning ? 'Pause' : 'Start session'}
         </button>
-        <button className="btn btn-warning" onClick={() => reset(25)}>🔄 Reset</button>
+        <button className="btn btn-warning" onClick={() => reset(25)}>Reset</button>
       </div>
       <div className="timer-presets">
-        <button onClick={() => reset(25)}>25m</button>
-        <button onClick={() => reset(5)}>5m</button>
-        <button onClick={() => reset(15)}>15m</button>
+        <button onClick={() => reset(25)}>25 min</button>
+        <button onClick={() => reset(5)}>5 min</button>
+        <button onClick={() => reset(15)}>15 min</button>
       </div>
     </div>
   );
@@ -344,7 +165,7 @@ const Badges = ({ achievements }) => {
 
   return (
     <div className="badges-card">
-      <h3>🏆 Achievement Badges</h3>
+      <h3>Milestones</h3>
       <div className="badges-progress">
         <div className="progress-bar"><div className="progress-fill" style={{ width: (earned / badges.length * 100) + '%' }} /></div>
         <span>{earned}/{badges.length} badges earned</span>
@@ -384,7 +205,7 @@ const StudyForm = ({ onAddEntry, subjects, disabled = false }) => {
 
   return (
     <form className="study-form" onSubmit={handleSubmit}>
-      <h3>📚 Add Study Entry</h3>
+      <h3>Log a study session</h3>
       {error && <div className="error-message" role="alert">{error}</div>}
       <div className="form-grid">
         <input type="date" aria-label="Study date" value={formData.date} onChange={event => setFormData({ ...formData, date: event.target.value })} required />
@@ -399,14 +220,21 @@ const StudyForm = ({ onAddEntry, subjects, disabled = false }) => {
       <textarea aria-label="Notes, optional" placeholder="Notes/Thoughts..." maxLength={2000}
         value={formData.notes} onChange={event => setFormData({ ...formData, notes: event.target.value })} />
       <button type="submit" className="btn btn-primary" disabled={isSubmitting || disabled}>
-        {isSubmitting ? 'Saving…' : '➕ Add Entry'}
+        {isSubmitting ? 'Saving…' : 'Save session'}
       </button>
     </form>
   );
 };
 
 const LogList = ({ logs, onDelete, disabled = false }) => {
-  if (logs.length === 0) return <div className="logs-empty">No logs yet. Start studying! 📚</div>;
+  if (logs.length === 0) {
+    return (
+      <div className="logs-card">
+        <h3>Recent sessions</h3>
+        <div className="logs-empty">Your sessions will appear here after you log your first study block.</div>
+      </div>
+    );
+  }
   const orderedLogs = [...logs].sort((a, b) => {
     const dateOrder = String(a.date).localeCompare(String(b.date));
     return dateOrder || String(a.timestamp || '').localeCompare(String(b.timestamp || ''));
@@ -414,20 +242,20 @@ const LogList = ({ logs, onDelete, disabled = false }) => {
 
   return (
     <div className="logs-card">
-      <h3>📘 My Logs</h3>
+      <h3>Recent sessions</h3>
       <div className="logs-list">
         {orderedLogs.map(log => (
           <div key={log.id} className="log-entry">
             <div className="log-header">
-              <span className="log-date">📅 {log.date}</span>
-              <span className="log-subject">📖 {log.displaySubject || log.subject}</span>
+              <span className="log-date">{new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).format(new Date(log.date + 'T12:00:00'))}</span>
+              <span className="log-subject">{log.displaySubject || log.subject}</span>
             </div>
             <div className="log-details">
-              <span>⏰ {log.hours}h</span>
-              {log.grade !== null && log.grade !== undefined && <span>🎯 {log.grade}%</span>}
-              {log.notes && <span title={log.notes}>📝 {log.notes}</span>}
+              <span>{log.hours}h</span>
+              {log.grade !== null && log.grade !== undefined && <span>Grade {log.grade}%</span>}
+              {log.notes && <span title={log.notes}>{log.notes}</span>}
             </div>
-            <button className="btn-delete" aria-label={'Delete ' + (log.displaySubject || log.subject) + ' entry'} onClick={() => onDelete(log.id)} disabled={disabled}>❌</button>
+            <button className="btn-delete" aria-label={'Delete ' + (log.displaySubject || log.subject) + ' entry'} onClick={() => onDelete(log.id)} disabled={disabled}>Delete</button>
           </div>
         ))}
       </div>
@@ -436,6 +264,8 @@ const LogList = ({ logs, onDelete, disabled = false }) => {
 };
 
 const Charts = ({ logs }) => {
+  const chartText = getComputedStyle(document.body).getPropertyValue('--text-muted').trim() || '#778197';
+  const chartGrid = getComputedStyle(document.body).getPropertyValue('--border-color').trim() || 'rgba(31,46,74,0.1)';
   const hoursByDate = {};
   const hoursBySubject = {};
   logs.forEach(log => {
@@ -458,28 +288,28 @@ const Charts = ({ logs }) => {
     responsive: true,
     maintainAspectRatio: false,
     plugins: {
-      legend: { labels: { color: '#a1a1aa' } },
+      legend: { labels: { color: chartText } },
       tooltip: { callbacks: { title: items => items[0]?.label === undefined ? '' : items[0].label } }
     },
     scales: {
-      y: { beginAtZero: true, ticks: { color: '#a1a1aa' }, grid: { color: 'rgba(255,255,255,0.1)' } },
-      x: { ticks: { color: '#a1a1aa' }, grid: { color: 'rgba(255,255,255,0.1)' } }
+      y: { beginAtZero: true, ticks: { color: chartText }, grid: { color: chartGrid } },
+      x: { ticks: { color: chartText }, grid: { color: chartGrid } }
     }
   };
 
   return (
     <div className="charts-container">
       <div className="chart-card">
-        <h3>📈 Study Hours · Last 14 Days</h3>
+        <h3>Study activity <span>Last 14 days</span></h3>
         <div className="chart-wrapper">
           <Bar data={{ labels: dateLabels, datasets: [{ label: 'Hours Studied', data: dateKeys.map(date => hoursByDate[date] || 0), backgroundColor: '#6366f1' }] }} options={options} />
         </div>
       </div>
       <div className="chart-card">
-        <h3>📚 Hours by Subject</h3>
+        <h3>Time by subject</h3>
         <div className="chart-wrapper">
           <Pie data={{ labels: subjectNames, datasets: [{ data: subjectNames.map(subject => hoursBySubject[subject]), backgroundColor: colors }] }}
-            options={{ responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { color: '#a1a1aa' } } } }} />
+            options={{ responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { color: chartText } } } }} />
         </div>
       </div>
     </div>
@@ -501,7 +331,7 @@ const Summary = ({ logs }) => {
 
   return (
     <div className="summary-card">
-      <h3>📊 Summary</h3>
+      <h3>Study summary</h3>
       <div className="summary-stats">
         <div className="stat-box"><span className="stat-value">{total.toFixed(1)}</span><span className="stat-label">Total Hours</span></div>
         <div className="stat-box"><span className="stat-value">{average}</span><span className="stat-label">Avg Hours / Study Day</span></div>
@@ -523,7 +353,7 @@ const Streak = ({ streak }) => {
         : 'Incredible streak! On fire! 🎆';
   return (
     <div className="streak-card">
-      <h3>🔥 Study Streak</h3>
+      <h3>Current streak</h3>
       <div className="streak-display"><span className="streak-number">{streak}</span><span className="streak-label">days</span></div>
       <p>{message}</p>
     </div>
@@ -549,11 +379,11 @@ const Goal = ({ dailyGoal, setGoal, todayHours }) => {
 
   return (
     <div className="goal-card">
-      <h3>🎯 Daily Goal</h3>
+      <h3>Daily target</h3>
       <form className="goal-input-group" onSubmit={handleSubmit}>
         <input type="number" aria-label="Daily goal in hours" placeholder="Goal (hours)" value={goalInput}
           onChange={event => setGoalInput(event.target.value)} min="0.5" max="24" step="0.5" required />
-        <button className="btn btn-success" type="submit">Set</button>
+        <button className="btn btn-success" type="submit">Save target</button>
       </form>
       {error && <div className="error-message" role="alert">{error}</div>}
       {dailyGoal > 0 && (
@@ -567,67 +397,19 @@ const Goal = ({ dailyGoal, setGoal, todayHours }) => {
 };
 
 function App() {
-  const [user, setUser] = useState(() => AuthService.getUser());
-  const [logs, setLogs] = useState(() => AuthService.getUser() ? [] : getGuestLogs());
-  const [theme, setTheme] = useState(() => savedTheme(AuthService.getUser()));
-  const [showAuth, setShowAuth] = useState(false);
+  const [logs, setLogs] = useState(() => getGuestLogs());
+  const [theme, setTheme] = useState(() => savedTheme());
   const [dailyGoal, setDailyGoal] = useState(() => {
     const goal = Number(localStorage.getItem('dailyGoal:guest') || 0);
     return Number.isFinite(goal) && goal >= 0 && goal <= 24 ? goal : 0;
   });
-  const [isLoadingData, setIsLoadingData] = useState(() => Boolean(AuthService.getUser()));
-  const [appError, setAppError] = useState('');
 
   useEffect(() => {
     document.body.className = theme;
-    localStorage.setItem(themeKey(user), theme);
-  }, [theme, user?.id]);
-
-  useEffect(() => {
-    let active = true;
-    if (!user?.id) {
-      localStorage.removeItem('authToken');
-      if (user) setUser(null);
-      setLogs(getGuestLogs());
-      const guestGoal = Number(localStorage.getItem('dailyGoal:guest') || 0);
-      setDailyGoal(Number.isFinite(guestGoal) && guestGoal >= 0 && guestGoal <= 24 ? guestGoal : 0);
-      setTheme(savedTheme(null));
-      setIsLoadingData(false);
-      return () => { active = false; };
-    }
-
-    setIsLoadingData(true);
-    Promise.all([AuthService.getProfile(), AuthService.getLogs()])
-      .then(([profile, accountLogs]) => {
-        if (!active) return;
-        const signedInUser = profile.user || profile;
-        localStorage.removeItem('authToken');
-        setUser(signedInUser);
-        localStorage.setItem('currentUser', JSON.stringify(signedInUser));
-        setLogs(Array.isArray(accountLogs) ? accountLogs : []);
-        setDailyGoal(Number(signedInUser.dailyGoal) || 0);
-        setTheme(signedInUser.theme === 'light' ? 'light' : 'dark');
-      })
-      .catch(error => {
-        if (!active) return;
-        if (error.status === 401) {
-          AuthService.logout();
-          setUser(null);
-          setLogs(getGuestLogs());
-          const guestGoal = Number(localStorage.getItem('dailyGoal:guest') || 0);
-          setDailyGoal(Number.isFinite(guestGoal) && guestGoal >= 0 && guestGoal <= 24 ? guestGoal : 0);
-          setTheme(savedTheme(null));
-          setAppError('Your session expired. Please sign in again.');
-        } else {
-          setAppError(error.message || 'Could not load your account data. Refresh to try again.');
-        }
-      })
-      .finally(() => {
-        if (active) setIsLoadingData(false);
-      });
-
-    return () => { active = false; };
-  }, [user?.id]);
+    localStorage.setItem(THEME_KEY, theme);
+    localStorage.removeItem('authToken');
+    localStorage.removeItem('currentUser');
+  }, [theme]);
 
   const today = localDateString();
   const todayHours = logs.filter(log => log.date === today).reduce((sum, log) => sum + Number(log.hours || 0), 0);
@@ -645,30 +427,7 @@ function App() {
   };
   const badgeCount = Object.values(achievements).filter(Boolean).length;
 
-  const handleLogin = async (email, password) => {
-    const signedInUser = await AuthService.login(email, password);
-    setAppError('');
-    setUser(signedInUser);
-  };
-
-  const handleRegister = async (username, email, password, displayName) => {
-    const signedInUser = await AuthService.register(username, email, password, displayName);
-    setAppError('');
-    setUser(signedInUser);
-  };
-
-  const handleLogout = async () => {
-    await AuthService.logout();
-    setAppError('');
-    setUser(null);
-  };
-
-  const handleAddEntry = async data => {
-    if (user) {
-      const created = await AuthService.addLog(data);
-      setLogs(current => [...current, created]);
-      return;
-    }
+  const handleAddEntry = data => {
     const created = {
       id: globalThis.crypto?.randomUUID?.() || String(Date.now()),
       ...data,
@@ -684,81 +443,97 @@ function App() {
     });
   };
 
-  const handleDeleteLog = async id => {
-    if (!window.confirm('Delete this entry?')) return;
-    try {
-      if (user) {
-        await AuthService.deleteLog(id);
-        setLogs(current => current.filter(log => log.id !== id));
-      } else {
-        setLogs(current => {
-          const updated = current.filter(log => log.id !== id);
-          saveGuestLogs(updated);
-          return updated;
-        });
-      }
-    } catch (error) {
-      setAppError(error.message);
-    }
+  const handleDeleteLog = id => {
+    if (!window.confirm('Delete this study session?')) return;
+    setLogs(current => {
+      const updated = current.filter(log => log.id !== id);
+      saveGuestLogs(updated);
+      return updated;
+    });
   };
 
-  const handleSetGoal = async goal => {
-    const previous = dailyGoal;
+  const handleSetGoal = goal => {
     setDailyGoal(goal);
-    if (!user) {
-      localStorage.setItem('dailyGoal:guest', String(goal));
-      return;
-    }
-    try {
-      const response = await AuthService.updateProfile({ dailyGoal: goal });
-      if (response.user) setUser(response.user);
-    } catch (error) {
-      setDailyGoal(previous);
-      setAppError(error.message);
-    }
+    localStorage.setItem('dailyGoal:guest', String(goal));
   };
 
-  const toggleTheme = async () => {
-    const previous = theme;
-    const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    if (!user) return;
-    try {
-      const response = await AuthService.updateProfile({ theme: next });
-      if (response.user) setUser(response.user);
-    } catch (error) {
-      setTheme(previous);
-      setAppError(error.message);
-    }
+  const handleExport = () => {
+    const backup = {
+      app: 'StudyTracker',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      dailyGoal,
+      theme,
+      logs
+    };
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const download = document.createElement('a');
+    download.href = url;
+    download.download = 'studytracker-backup-' + localDateString() + '.json';
+    download.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+
+  const toggleTheme = () => setTheme(current => current === 'dark' ? 'light' : 'dark');
 
   return (
     <div className={'app ' + theme}>
-      <Navbar user={user} onLoginClick={() => setShowAuth(true)} onLogout={handleLogout} theme={theme}
-        onThemeToggle={toggleTheme} stats={{ streak, todayHours: todayHours.toFixed(1), badges: badgeCount }} />
+      <Navbar theme={theme} onThemeToggle={toggleTheme} />
       <main className="main-content">
-        {appError && <div className="error-message app-notice" role="alert">{appError}</div>}
-        {isLoadingData && <p className="loading-notice" role="status">Loading your study data…</p>}
+        <section className="dashboard-heading">
+          <div className="dashboard-intro">
+            <p className="eyebrow">STUDY DASHBOARD</p>
+            <h2>Your learning, in focus.</h2>
+            <p>A clear view of your sessions, goals, and progress — saved on this device.</p>
+          </div>
+          <div className="dashboard-toolbar">
+            <span className="date-pill">{new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())}</span>
+            <button className="btn btn-secondary" onClick={handleExport}>Export backup</button>
+          </div>
+        </section>
+
+        <section className="dashboard-metrics" aria-label="Study metrics">
+          <article className="metric-card metric-blue">
+            <span className="metric-label">STUDY TODAY</span>
+            <strong className="metric-value">{todayHours.toFixed(1)}<small>h</small></strong>
+            <span className="metric-note">{dailyGoal ? todayHours.toFixed(1) + ' of ' + dailyGoal + ' goal hours' : 'Hours logged today'}</span>
+          </article>
+          <article className="metric-card metric-green">
+            <span className="metric-label">CURRENT STREAK</span>
+            <strong className="metric-value">{streak}<small>{streak === 1 ? 'day' : 'days'}</small></strong>
+            <span className="metric-note">Keep your momentum going</span>
+          </article>
+          <article className="metric-card metric-violet">
+            <span className="metric-label">TOTAL STUDY TIME</span>
+            <strong className="metric-value">{totalHours.toFixed(1)}<small>h</small></strong>
+            <span className="metric-note">{logs.length} {logs.length === 1 ? 'session' : 'sessions'} recorded</span>
+          </article>
+          <article className="metric-card metric-amber">
+            <span className="metric-label">MILESTONES</span>
+            <strong className="metric-value">{badgeCount}<small>/6</small></strong>
+            <span className="metric-note">Achievements reached</span>
+          </article>
+        </section>
+
         <div className="content-grid">
-          <div className="left-column">
-            <StudyForm onAddEntry={handleAddEntry} subjects={subjects} disabled={isLoadingData} />
-            <LogList logs={logs} onDelete={handleDeleteLog} disabled={isLoadingData} />
-          </div>
-          <div className="middle-column">
-            <Timer />
-            <Charts logs={logs} />
-          </div>
-          <div className="right-column">
+          <section className="left-column" aria-label="Plan your study">
+            <StudyForm onAddEntry={handleAddEntry} subjects={subjects} />
             <Goal dailyGoal={dailyGoal} setGoal={handleSetGoal} todayHours={todayHours} />
+          </section>
+          <section className="middle-column" aria-label="Study activity">
+            <Charts logs={logs} />
+            <LogList logs={logs} onDelete={handleDeleteLog} />
+          </section>
+          <aside className="right-column" aria-label="Study tools and achievements">
+            <Timer />
             <Streak streak={streak} />
-            <Badges achievements={achievements} />
             <Summary logs={logs} />
-          </div>
+            <Badges achievements={achievements} />
+          </aside>
         </div>
       </main>
-      <AuthModal isOpen={showAuth} onClose={() => setShowAuth(false)} onLogin={handleLogin} onRegister={handleRegister} />
     </div>
   );
 }
-
 export default App;
