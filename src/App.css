@@ -702,14 +702,30 @@ textarea {
   color: var(--text-muted);
 }
 
-.auth-switch span {
+.auth-switch button {
   color: var(--accent-primary);
   cursor: pointer;
   font-weight: 600;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
 }
 
-.auth-switch span:hover {
+.auth-switch button:hover {
   text-decoration: underline;
+}
+
+.auth-switch button:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.app-notice,
+.loading-notice {
+  max-width: 1600px;
+  margin: 0 auto 1rem;
 }
 
 /* ==================== ANIMATIONS ==================== */

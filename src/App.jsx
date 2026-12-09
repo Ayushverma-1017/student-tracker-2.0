@@ -1,51 +1,173 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, ArcElement, Title, Tooltip, Legend } from 'chart.js';
+import React, { useEffect, useRef, useState } from 'react';
+import { Chart as ChartJS, CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend } from 'chart.js';
 import { Bar, Pie } from 'react-chartjs-2';
 import './App.css';
 
-// Register ChartJS components
-ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Title, Tooltip, Legend);
+ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend);
 
-// ==================== AUTH SERVICE ====================
+const GUEST_LOGS_KEY = 'studyLogs:guest';
+const LEGACY_LOGS_KEY = 'studyLogs';
+const palette = ['#6366f1', '#8b5cf6', '#ec4899', '#ef4444', '#f97316', '#eab308', '#22c55e', '#10b981', '#06b6d4', '#3b82f6'];
+
+function readJson(value, fallback) {
+  try {
+    return value ? JSON.parse(value) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function getGuestLogs() {
+  const saved = readJson(localStorage.getItem(GUEST_LOGS_KEY), null);
+  if (Array.isArray(saved)) return saved;
+
+  // Preserve entries from the earlier local-only version as guest data.
+  const legacy = readJson(localStorage.getItem(LEGACY_LOGS_KEY), []);
+  const logs = Array.isArray(legacy) ? legacy : [];
+  localStorage.setItem(GUEST_LOGS_KEY, JSON.stringify(logs));
+  localStorage.removeItem(LEGACY_LOGS_KEY);
+  return logs;
+}
+
+function saveGuestLogs(logs) {
+  localStorage.setItem(GUEST_LOGS_KEY, JSON.stringify(logs));
+}
+
+function localDateString(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return year + '-' + month + '-' + day;
+}
+
+function getStreak(logs) {
+  const days = [...new Set(logs.map(log => log.date).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date)))].sort().reverse();
+  if (!days.length) return 0;
+
+  const dayNumber = value => {
+    const parts = value.split('-').map(Number);
+    return Math.floor(Date.UTC(parts[0], parts[1] - 1, parts[2]) / 86400000);
+  };
+  const today = dayNumber(localDateString());
+  let previous = dayNumber(days[0]);
+  if (today - previous > 1 || previous > today) return 0;
+
+  let streak = 1;
+  for (const date of days.slice(1)) {
+    const current = dayNumber(date);
+    if (previous - current !== 1) break;
+    streak += 1;
+    previous = current;
+  }
+  return streak;
+}
+
+function getLongestStreak(logs) {
+  const dayNumber = value => {
+    const parts = value.split('-').map(Number);
+    return Math.floor(Date.UTC(parts[0], parts[1] - 1, parts[2]) / 86400000);
+  };
+  const days = [...new Set(logs.map(log => log.date).filter(date => /^\d{4}-\d{2}-\d{2}$/.test(date)))]
+    .map(dayNumber)
+    .sort((a, b) => a - b);
+  let longest = 0;
+  let current = 0;
+  let previous = null;
+  for (const day of days) {
+    current = previous !== null && day - previous === 1 ? current + 1 : 1;
+    longest = Math.max(longest, current);
+    previous = day;
+  }
+  return longest;
+}
+
+async function readResponse(response) {
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.error || 'Request failed. Please try again.');
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+async function fetchJson(url, options) {
+  try {
+    return await readResponse(await fetch(url, { credentials: 'same-origin', ...options }));
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error('Unable to reach the server. Check your connection and try again.');
+    }
+    throw error;
+  }
+}
+
+async function apiRequest(url, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (options.body) headers['Content-Type'] = 'application/json';
+  const token = localStorage.getItem('authToken');
+  if (token) headers.Authorization = 'Bearer ' + token;
+  return fetchJson(url, { ...options, headers });
+}
+
 const AuthService = {
   getToken: () => localStorage.getItem('authToken'),
-  getUser: () => JSON.parse(localStorage.getItem('currentUser') || 'null'),
-  
+  getUser: () => {
+    const user = readJson(localStorage.getItem('currentUser'), null);
+    return user && typeof user === 'object' ? user : null;
+  },
+  saveSession: data => {
+    localStorage.removeItem('authToken');
+    localStorage.setItem('currentUser', JSON.stringify(data));
+    return data;
+  },
   login: async (email, password) => {
-    const res = await fetch('/api/auth/login', {
+    const data = await fetchJson('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password })
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
-    localStorage.setItem('authToken', data.token);
-    localStorage.setItem('currentUser', JSON.stringify(data.user));
-    return data.user;
+    return AuthService.saveSession(data.user);
   },
-  
   register: async (username, email, password, displayName) => {
-    const res = await fetch('/api/auth/register', {
+    const data = await fetchJson('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, email, password, displayName })
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error);
-    localStorage.setItem('authToken', data.token);
-    localStorage.setItem('currentUser', JSON.stringify(data.user));
-    return data.user;
+    return AuthService.saveSession(data.user);
   },
-  
-  logout: () => {
-    localStorage.removeItem('authToken');
-    localStorage.removeItem('currentUser');
+  getProfile: () => apiRequest('/api/user/profile'),
+  updateProfile: updates => apiRequest('/api/user/profile', {
+    method: 'PUT',
+    body: JSON.stringify(updates)
+  }),
+  getLogs: () => apiRequest('/api/logs'),
+  addLog: data => apiRequest('/api/logs', {
+    method: 'POST',
+    body: JSON.stringify(data)
+  }),
+  deleteLog: id => apiRequest('/api/logs/' + encodeURIComponent(id), { method: 'DELETE' }),
+  logout: async () => {
+    try {
+      await fetchJson('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear the local session even if the API is offline.
+    } finally {
+      localStorage.removeItem('authToken');
+      localStorage.removeItem('currentUser');
+    }
   }
 };
 
-// ==================== COMPONENTS ====================
+function themeKey(user) {
+  return 'studyTheme:' + (user?.id || 'guest');
+}
 
-// Navbar Component
+function savedTheme(user) {
+  return localStorage.getItem(themeKey(user)) === 'light' ? 'light' : 'dark';
+}
+
 const Navbar = ({ user, onLoginClick, onLogout, theme, onThemeToggle, stats }) => (
   <nav className="navbar">
     <div className="navbar-brand">
@@ -55,59 +177,63 @@ const Navbar = ({ user, onLoginClick, onLogout, theme, onThemeToggle, stats }) =
         <span>Master Your Learning Journey</span>
       </div>
     </div>
-    
-    <div className="navbar-stats">
-      <div className="stat-mini">
-        <span>🔥</span>
-        <span>{stats.streak}</span>
-        <small>Streak</small>
-      </div>
-      <div className="stat-mini">
-        <span>⏰</span>
-        <span>{stats.todayHours}h</span>
-        <small>Today</small>
-      </div>
-      <div className="stat-mini">
-        <span>🏆</span>
-        <span>{stats.badges}</span>
-        <small>Badges</small>
-      </div>
+    <div className="navbar-stats" aria-label="Study summary">
+      <div className="stat-mini"><span>🔥</span><span>{stats.streak}</span><small>Streak</small></div>
+      <div className="stat-mini"><span>⏰</span><span>{stats.todayHours}h</span><small>Today</small></div>
+      <div className="stat-mini"><span>🏆</span><span>{stats.badges}</span><small>Badges</small></div>
     </div>
-    
     <div className="navbar-actions">
       {user ? (
         <>
-          <div className="user-info">
-            <span>👤</span>
-            <span>{user.displayName || user.username}</span>
-          </div>
-          <button className="btn btn-logout" onClick={onLogout}>
-            🚪 Logout
-          </button>
+          <div className="user-info"><span aria-hidden="true">👤</span><span>{user.displayName || user.username}</span></div>
+          <button className="btn btn-logout" onClick={onLogout}>🚪 Logout</button>
         </>
       ) : (
-        <button className="btn btn-login" onClick={onLoginClick}>
-          🔐 Login
-        </button>
+        <button className="btn btn-login" onClick={onLoginClick}>🔐 Login</button>
       )}
-      <button className="btn btn-theme" onClick={onThemeToggle}>
+      <button className="btn btn-theme" onClick={onThemeToggle} aria-label="Toggle color theme">
         {theme === 'dark' ? '☀️' : '🌙'}
       </button>
     </div>
   </nav>
 );
 
-// Auth Modal Component
 const AuthModal = ({ isOpen, onClose, onLogin, onRegister }) => {
   const [isRegister, setIsRegister] = useState(false);
   const [formData, setFormData] = useState({ username: '', email: '', password: '', displayName: '' });
   const [error, setError] = useState('');
-  
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const dialogRef = useRef(null);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKeyDown = event => {
+      if (event.key === 'Escape') onClose();
+      if (event.key === 'Tab') {
+        const controls = [...(dialogRef.current?.querySelectorAll('button:not(:disabled), input:not(:disabled)') || [])];
+        if (!controls.length) return;
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    dialogRef.current?.querySelector('input')?.focus();
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
-  
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+
+  const handleSubmit = async event => {
+    event.preventDefault();
     setError('');
+    setIsSubmitting(true);
     try {
       if (isRegister) {
         await onRegister(formData.username, formData.email, formData.password, formData.displayName);
@@ -115,82 +241,83 @@ const AuthModal = ({ isOpen, onClose, onLogin, onRegister }) => {
         await onLogin(formData.email, formData.password);
       }
       onClose();
-    } catch (err) {
-      setError(err.message);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setIsSubmitting(false);
     }
   };
-  
+
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={e => e.stopPropagation()}>
-        <button className="modal-close" onClick={onClose}>×</button>
-        <h2>{isRegister ? 'Create Account' : 'Welcome Back!'}</h2>
-        
-        {error && <div className="error-message">{error}</div>}
-        
+      <div ref={dialogRef} className="modal-content" role="dialog" aria-modal="true" aria-labelledby="auth-title" onClick={event => event.stopPropagation()}>
+        <button className="modal-close" onClick={onClose} aria-label="Close sign in dialog">×</button>
+        <h2 id="auth-title">{isRegister ? 'Create Account' : 'Welcome Back!'}</h2>
+        {error && <div className="error-message" role="alert">{error}</div>}
         <form onSubmit={handleSubmit}>
           {isRegister && (
             <>
-              <input type="text" placeholder="Username" value={formData.username} 
-                onChange={e => setFormData({...formData, username: e.target.value})} required />
-              <input type="text" placeholder="Display Name (Optional)" value={formData.displayName}
-                onChange={e => setFormData({...formData, displayName: e.target.value})} />
+              <input type="text" aria-label="Username" placeholder="Username" autoComplete="username"
+                value={formData.username} onChange={event => setFormData({ ...formData, username: event.target.value })}
+                minLength={3} maxLength={32} required />
+              <input type="text" aria-label="Display name (optional)" placeholder="Display Name (Optional)" maxLength={60}
+                value={formData.displayName} onChange={event => setFormData({ ...formData, displayName: event.target.value })} />
             </>
           )}
-          <input type="email" placeholder="Email" value={formData.email}
-            onChange={e => setFormData({...formData, email: e.target.value})} required />
-          <input type="password" placeholder="Password" value={formData.password}
-            onChange={e => setFormData({...formData, password: e.target.value})} required minLength={4} />
-          
-          <button type="submit" className="btn btn-primary btn-full">
-            {isRegister ? '📝 Register' : '🔓 Login'}
+          <input type="email" aria-label="Email" placeholder="Email" autoComplete="email"
+            value={formData.email} onChange={event => setFormData({ ...formData, email: event.target.value })} required />
+          <input type="password" aria-label="Password" placeholder="Password"
+            autoComplete={isRegister ? 'new-password' : 'current-password'} value={formData.password}
+            onChange={event => setFormData({ ...formData, password: event.target.value })}
+            minLength={8} maxLength={72} required />
+          <button type="submit" className="btn btn-primary btn-full" disabled={isSubmitting}>
+            {isSubmitting ? 'Please wait…' : isRegister ? '📝 Register' : '🔓 Login'}
           </button>
         </form>
-        
         <p className="auth-switch">
-          {isRegister ? 'Already have an account?' : "Don't have an account?"}{' '}
-          <span onClick={() => setIsRegister(!isRegister)}>
+          {isRegister ? 'Already have an account?' : 'Don’t have an account?'}{' '}
+          <button type="button" disabled={isSubmitting} onClick={() => { setIsRegister(!isRegister); setError(''); }}>
             {isRegister ? 'Login' : 'Register'}
-          </span>
+          </button>
         </p>
       </div>
     </div>
   );
 };
 
-// Timer Component
 const Timer = () => {
   const [time, setTime] = useState(25 * 60);
   const [isRunning, setIsRunning] = useState(false);
   const [mode, setMode] = useState('focus');
-  
+
   useEffect(() => {
-    let interval;
-    if (isRunning && time > 0) {
-      interval = setInterval(() => setTime(t => t - 1), 1000);
-    } else if (time === 0) {
-      setIsRunning(false);
-    }
+    if (!isRunning) return undefined;
+    const interval = setInterval(() => {
+      setTime(current => {
+        if (current <= 1) {
+          setIsRunning(false);
+          return 0;
+        }
+        return current - 1;
+      });
+    }, 1000);
     return () => clearInterval(interval);
-  }, [isRunning, time]);
-  
-  const formatTime = (s) => `${Math.floor(s/60).toString().padStart(2,'0')}:${(s%60).toString().padStart(2,'0')}`;
-  
-  const reset = (mins) => {
-    setTime(mins * 60);
+  }, [isRunning]);
+
+  const formatTime = seconds => String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(seconds % 60).padStart(2, '0');
+  const reset = minutes => {
+    setTime(minutes * 60);
     setIsRunning(false);
-    setMode(mins === 25 ? 'focus' : mins === 5 ? 'break' : 'longBreak');
+    setMode(minutes === 25 ? 'focus' : minutes === 5 ? 'break' : 'longBreak');
   };
-  
+
   return (
-    <div className={`timer-card timer-${mode}`}>
+    <div className={'timer-card timer-' + mode}>
       <h3>🍅 Focus Timer</h3>
-      <div className="timer-display">{formatTime(time)}</div>
-      <div className="timer-label">
-        {mode === 'focus' ? 'Focus Time' : mode === 'break' ? 'Short Break' : 'Long Break'}
-      </div>
+      <div className="timer-display" role="timer" aria-live="off">{formatTime(time)}</div>
+      <div className="timer-label">{mode === 'focus' ? 'Focus Time' : mode === 'break' ? 'Short Break' : 'Long Break'}</div>
       <div className="timer-controls">
-        <button className="btn btn-success" onClick={() => setIsRunning(!isRunning)}>
+        <button className="btn btn-success" onClick={() => setIsRunning(!isRunning)} disabled={time === 0}>
           {isRunning ? '⏸️ Pause' : '▶️ Start'}
         </button>
         <button className="btn btn-warning" onClick={() => reset(25)}>🔄 Reset</button>
@@ -204,7 +331,6 @@ const Timer = () => {
   );
 };
 
-// Badges Component
 const Badges = ({ achievements }) => {
   const badges = [
     { id: 'firstEntry', icon: '🎯', name: 'First Step', desc: 'Complete your first study session' },
@@ -212,23 +338,20 @@ const Badges = ({ achievements }) => {
     { id: 'streak7', icon: '⚡', name: 'Week Warrior', desc: 'Study for 7 consecutive days' },
     { id: 'hours10', icon: '📚', name: 'Study Starter', desc: 'Complete 10 total hours' },
     { id: 'hours50', icon: '🎓', name: 'Knowledge Seeker', desc: 'Complete 50 total hours' },
-    { id: 'hours100', icon: '🏆', name: 'Study Master', desc: 'Complete 100 total hours' },
+    { id: 'hours100', icon: '🏆', name: 'Study Master', desc: 'Complete 100 total hours' }
   ];
-  
-  const earned = Object.values(achievements).filter(Boolean).length;
-  
+  const earned = badges.filter(badge => achievements[badge.id]).length;
+
   return (
     <div className="badges-card">
       <h3>🏆 Achievement Badges</h3>
       <div className="badges-progress">
-        <div className="progress-bar">
-          <div className="progress-fill" style={{ width: `${(earned / badges.length) * 100}%` }}></div>
-        </div>
+        <div className="progress-bar"><div className="progress-fill" style={{ width: (earned / badges.length * 100) + '%' }} /></div>
         <span>{earned}/{badges.length} badges earned</span>
       </div>
       <div className="badges-grid">
         {badges.map(badge => (
-          <div key={badge.id} className={`badge ${achievements[badge.id] ? 'earned' : 'locked'}`}>
+          <div key={badge.id} className={'badge ' + (achievements[badge.id] ? 'earned' : 'locked')}>
             <span className="badge-icon">{badge.icon}</span>
             <span className="badge-name">{badge.name}</span>
             <span className="badge-desc">{badge.desc}</span>
@@ -239,60 +362,72 @@ const Badges = ({ achievements }) => {
   );
 };
 
-// Study Form Component
-const StudyForm = ({ onAddEntry, subjects }) => {
-  const [formData, setFormData] = useState({ date: new Date().toISOString().split('T')[0], subject: '', hours: '', grade: '', notes: '' });
-  
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    onAddEntry(formData);
-    setFormData({ ...formData, subject: '', hours: '', grade: '', notes: '' });
+const StudyForm = ({ onAddEntry, subjects, disabled = false }) => {
+  const [formData, setFormData] = useState({ date: localDateString(), subject: '', hours: '', grade: '', notes: '' });
+  const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const handleSubmit = async event => {
+    event.preventDefault();
+    if (disabled) return;
+    setError('');
+    setIsSubmitting(true);
+    try {
+      await onAddEntry({ ...formData, subject: formData.subject.trim(), notes: formData.notes.trim() });
+      setFormData(current => ({ ...current, subject: '', hours: '', grade: '', notes: '' }));
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
-  
+
   return (
     <form className="study-form" onSubmit={handleSubmit}>
       <h3>📚 Add Study Entry</h3>
+      {error && <div className="error-message" role="alert">{error}</div>}
       <div className="form-grid">
-        <input type="date" value={formData.date} onChange={e => setFormData({...formData, date: e.target.value})} required />
-        <input type="text" placeholder="Subject/Topic" value={formData.subject}
-          onChange={e => setFormData({...formData, subject: e.target.value})} required list="subjects" />
-        <datalist id="subjects">
-          {subjects.map(s => <option key={s} value={s} />)}
-        </datalist>
-        <input type="number" placeholder="Hours" step="0.25" min="0" max="24" value={formData.hours}
-          onChange={e => setFormData({...formData, hours: e.target.value})} required />
-        <input type="number" placeholder="Grade (Optional)" step="0.1" min="0" max="100" value={formData.grade}
-          onChange={e => setFormData({...formData, grade: e.target.value})} />
+        <input type="date" aria-label="Study date" value={formData.date} onChange={event => setFormData({ ...formData, date: event.target.value })} required />
+        <input type="text" aria-label="Subject or topic" placeholder="Subject/Topic" value={formData.subject}
+          onChange={event => setFormData({ ...formData, subject: event.target.value })} required maxLength={100} list="subjects" />
+        <datalist id="subjects">{subjects.map(subject => <option key={subject} value={subject} />)}</datalist>
+        <input type="number" aria-label="Hours studied" placeholder="Hours" step="0.25" min="0.25" max="24"
+          value={formData.hours} onChange={event => setFormData({ ...formData, hours: event.target.value })} required />
+        <input type="number" aria-label="Grade, optional" placeholder="Grade (Optional)" step="0.1" min="0" max="100"
+          value={formData.grade} onChange={event => setFormData({ ...formData, grade: event.target.value })} />
       </div>
-      <textarea placeholder="Notes/Thoughts..." value={formData.notes}
-        onChange={e => setFormData({...formData, notes: e.target.value})} />
-      <button type="submit" className="btn btn-primary">➕ Add Entry</button>
+      <textarea aria-label="Notes, optional" placeholder="Notes/Thoughts..." maxLength={2000}
+        value={formData.notes} onChange={event => setFormData({ ...formData, notes: event.target.value })} />
+      <button type="submit" className="btn btn-primary" disabled={isSubmitting || disabled}>
+        {isSubmitting ? 'Saving…' : '➕ Add Entry'}
+      </button>
     </form>
   );
 };
 
-// Log List Component
-const LogList = ({ logs, onDelete }) => {
-  if (logs.length === 0) {
-    return <div className="logs-empty">No logs yet. Start studying! 📚</div>;
-  }
-  
+const LogList = ({ logs, onDelete, disabled = false }) => {
+  if (logs.length === 0) return <div className="logs-empty">No logs yet. Start studying! 📚</div>;
+  const orderedLogs = [...logs].sort((a, b) => {
+    const dateOrder = String(a.date).localeCompare(String(b.date));
+    return dateOrder || String(a.timestamp || '').localeCompare(String(b.timestamp || ''));
+  }).reverse();
+
   return (
     <div className="logs-card">
       <h3>📘 My Logs</h3>
       <div className="logs-list">
-        {[...logs].reverse().map(log => (
+        {orderedLogs.map(log => (
           <div key={log.id} className="log-entry">
             <div className="log-header">
               <span className="log-date">📅 {log.date}</span>
-              <span className="log-subject">📖 {log.displaySubject}</span>
+              <span className="log-subject">📖 {log.displaySubject || log.subject}</span>
             </div>
             <div className="log-details">
               <span>⏰ {log.hours}h</span>
-              {log.grade && <span>🎯 {log.grade}%</span>}
-              {log.notes && <span>📝 {log.notes}</span>}
+              {log.grade !== null && log.grade !== undefined && <span>🎯 {log.grade}%</span>}
+              {log.notes && <span title={log.notes}>📝 {log.notes}</span>}
             </div>
-            <button className="btn-delete" onClick={() => onDelete(log.id)}>❌</button>
+            <button className="btn-delete" aria-label={'Delete ' + (log.displaySubject || log.subject) + ' entry'} onClick={() => onDelete(log.id)} disabled={disabled}>❌</button>
           </div>
         ))}
       </div>
@@ -300,151 +435,130 @@ const LogList = ({ logs, onDelete }) => {
   );
 };
 
-// Charts Component
 const Charts = ({ logs }) => {
-  const dateData = {};
+  const hoursByDate = {};
+  const hoursBySubject = {};
   logs.forEach(log => {
-    dateData[log.date] = (dateData[log.date] || 0) + log.hours;
+    hoursByDate[log.date] = (hoursByDate[log.date] || 0) + Number(log.hours || 0);
+    const subject = log.displaySubject || log.subject || 'Other';
+    hoursBySubject[subject] = (hoursBySubject[subject] || 0) + Number(log.hours || 0);
   });
-  
-  const subjectData = {};
-  logs.forEach(log => {
-    subjectData[log.displaySubject] = (subjectData[log.displaySubject] || 0) + log.hours;
+
+  const dates = Array.from({ length: 14 }, (_, index) => {
+    const date = new Date();
+    date.setHours(12, 0, 0, 0);
+    date.setDate(date.getDate() - (13 - index));
+    return date;
   });
-  
-  const chartOptions = {
+  const dateKeys = dates.map(localDateString);
+  const dateLabels = dates.map(date => String(date.getDate()).padStart(2, '0') + '/' + String(date.getMonth() + 1).padStart(2, '0'));
+  const subjectNames = Object.keys(hoursBySubject).sort();
+  const colors = subjectNames.map((_, index) => palette[index % palette.length]);
+  const options = {
     responsive: true,
     maintainAspectRatio: false,
-    plugins: { legend: { labels: { color: '#888' } } },
+    plugins: {
+      legend: { labels: { color: '#a1a1aa' } },
+      tooltip: { callbacks: { title: items => items[0]?.label === undefined ? '' : items[0].label } }
+    },
     scales: {
-      y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.1)' } },
-      x: { grid: { color: 'rgba(255,255,255,0.1)' } }
+      y: { beginAtZero: true, ticks: { color: '#a1a1aa' }, grid: { color: 'rgba(255,255,255,0.1)' } },
+      x: { ticks: { color: '#a1a1aa' }, grid: { color: 'rgba(255,255,255,0.1)' } }
     }
   };
-  
-  const colors = ['#6366f1', '#8b5cf6', '#ec4899', '#ef4444', '#f97316', '#eab308', '#22c55e', '#10b981', '#06b6d4', '#3b82f6'];
-  
+
   return (
     <div className="charts-container">
       <div className="chart-card">
-        <h3>📈 Progress Chart</h3>
+        <h3>📈 Study Hours · Last 14 Days</h3>
         <div className="chart-wrapper">
-          <Bar data={{
-            labels: Object.keys(dateData).slice(-14),
-            datasets: [{ label: 'Hours Studied', data: Object.values(dateData).slice(-14), backgroundColor: '#6366f1' }]
-          }} options={chartOptions} />
+          <Bar data={{ labels: dateLabels, datasets: [{ label: 'Hours Studied', data: dateKeys.map(date => hoursByDate[date] || 0), backgroundColor: '#6366f1' }] }} options={options} />
         </div>
       </div>
       <div className="chart-card">
         <h3>📚 Hours by Subject</h3>
         <div className="chart-wrapper">
-          <Pie data={{
-            labels: Object.keys(subjectData),
-            datasets: [{ data: Object.values(subjectData), backgroundColor: colors.slice(0, Object.keys(subjectData).length) }]
-          }} options={{ ...chartOptions, plugins: { legend: { position: 'bottom', labels: { color: '#888' } } } }} />
+          <Pie data={{ labels: subjectNames, datasets: [{ data: subjectNames.map(subject => hoursBySubject[subject]), backgroundColor: colors }] }}
+            options={{ responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { color: '#a1a1aa' } } } }} />
         </div>
       </div>
     </div>
   );
 };
 
-// Summary Component
 const Summary = ({ logs }) => {
-  const total = logs.reduce((sum, log) => sum + log.hours, 0);
-  const avg = logs.length ? (total / logs.length).toFixed(2) : 0;
-  
+  const total = logs.reduce((sum, log) => sum + Number(log.hours || 0), 0);
+  const studyDays = new Set(logs.map(log => log.date)).size;
+  const average = studyDays ? (total / studyDays).toFixed(1) : '0.0';
   const subjectStats = {};
   logs.forEach(log => {
-    subjectStats[log.displaySubject] = (subjectStats[log.displaySubject] || 0) + log.hours;
+    const subject = log.displaySubject || log.subject || 'Other';
+    subjectStats[subject] = (subjectStats[subject] || 0) + Number(log.hours || 0);
   });
-  
   const subjects = Object.entries(subjectStats);
   const most = subjects.length ? subjects.reduce((a, b) => a[1] > b[1] ? a : b)[0] : '-';
   const least = subjects.length ? subjects.reduce((a, b) => a[1] < b[1] ? a : b)[0] : '-';
-  
+
   return (
     <div className="summary-card">
       <h3>📊 Summary</h3>
       <div className="summary-stats">
-        <div className="stat-box">
-          <span className="stat-value">{total.toFixed(1)}</span>
-          <span className="stat-label">Total Hours</span>
-        </div>
-        <div className="stat-box">
-          <span className="stat-value">{avg}</span>
-          <span className="stat-label">Avg Hours/Day</span>
-        </div>
-        <div className="stat-box">
-          <span className="stat-value">{most}</span>
-          <span className="stat-label">Most Studied</span>
-        </div>
-        <div className="stat-box">
-          <span className="stat-value">{least}</span>
-          <span className="stat-label">Least Studied</span>
-        </div>
-        <div className="stat-box">
-          <span className="stat-value">{logs.length}</span>
-          <span className="stat-label">Total Entries</span>
-        </div>
+        <div className="stat-box"><span className="stat-value">{total.toFixed(1)}</span><span className="stat-label">Total Hours</span></div>
+        <div className="stat-box"><span className="stat-value">{average}</span><span className="stat-label">Avg Hours / Study Day</span></div>
+        <div className="stat-box"><span className="stat-value">{most}</span><span className="stat-label">Most Studied</span></div>
+        <div className="stat-box"><span className="stat-value">{least}</span><span className="stat-label">Least Studied</span></div>
+        <div className="stat-box"><span className="stat-value">{logs.length}</span><span className="stat-label">Total Entries</span></div>
       </div>
     </div>
   );
 };
 
-// Streak Component
-const Streak = ({ logs }) => {
-  const [streak, setStreak] = useState(0);
-  
-  useEffect(() => {
-    if (logs.length === 0) { setStreak(0); return; }
-    const dates = [...new Set(logs.map(l => l.date))].sort().reverse();
-    const today = new Date().toISOString().split('T')[0];
-    let count = dates[0] === today ? 1 : 0;
-    for (let i = 1; i < dates.length; i++) {
-      const diff = (new Date(dates[i-1]) - new Date(dates[i])) / (1000*60*60*24);
-      if (diff === 1) count++;
-      else break;
-    }
-    setStreak(count);
-  }, [logs]);
-  
-  const messages = [
-    'Start studying to build your streak! 🚀',
-    'Great start! Keep it up! 💪',
-    'Amazing! Days strong! 🔥',
-    'Incredible streak! On fire! 🎆'
-  ];
-  
+const Streak = ({ streak }) => {
+  const message = streak === 0
+    ? 'Study today to start a new streak! 🚀'
+    : streak < 3
+      ? 'Great start! Keep it up! 💪'
+      : streak < 7
+        ? 'Amazing consistency! 🔥'
+        : 'Incredible streak! On fire! 🎆';
   return (
     <div className="streak-card">
       <h3>🔥 Study Streak</h3>
-      <div className="streak-display">
-        <span className="streak-number">{streak}</span>
-        <span className="streak-label">days</span>
-      </div>
-      <p>{streak < messages.length ? messages[streak] : messages[3]}</p>
+      <div className="streak-display"><span className="streak-number">{streak}</span><span className="streak-label">days</span></div>
+      <p>{message}</p>
     </div>
   );
 };
 
-// Goal Component
 const Goal = ({ dailyGoal, setGoal, todayHours }) => {
   const [goalInput, setGoalInput] = useState(dailyGoal || '');
-  const progress = dailyGoal ? Math.min((todayHours / dailyGoal) * 100, 100) : 0;
-  
+  const [error, setError] = useState('');
+  useEffect(() => setGoalInput(dailyGoal || ''), [dailyGoal]);
+  const progress = dailyGoal ? Math.min(todayHours / dailyGoal * 100, 100) : 0;
+
+  const handleSubmit = event => {
+    event.preventDefault();
+    const value = Number(goalInput);
+    if (!Number.isFinite(value) || value < 0.5 || value > 24) {
+      setError('Choose a goal between 0.5 and 24 hours.');
+      return;
+    }
+    setError('');
+    setGoal(value);
+  };
+
   return (
     <div className="goal-card">
       <h3>🎯 Daily Goal</h3>
-      <div className="goal-input-group">
-        <input type="number" placeholder="Goal (hours)" value={goalInput}
-          onChange={e => setGoalInput(e.target.value)} min="0.5" step="0.5" />
-        <button className="btn btn-success" onClick={() => setGoal(parseFloat(goalInput))}>Set</button>
-      </div>
+      <form className="goal-input-group" onSubmit={handleSubmit}>
+        <input type="number" aria-label="Daily goal in hours" placeholder="Goal (hours)" value={goalInput}
+          onChange={event => setGoalInput(event.target.value)} min="0.5" max="24" step="0.5" required />
+        <button className="btn btn-success" type="submit">Set</button>
+      </form>
+      {error && <div className="error-message" role="alert">{error}</div>}
       {dailyGoal > 0 && (
         <div className="goal-progress">
-          <div className="goal-bar">
-            <div className="goal-fill" style={{ width: `${progress}%` }}></div>
-          </div>
+          <div className="goal-bar"><div className="goal-fill" style={{ width: progress + '%' }} /></div>
           <span>{todayHours.toFixed(1)}h / {dailyGoal}h ({progress.toFixed(0)}%)</span>
         </div>
       )}
@@ -452,146 +566,199 @@ const Goal = ({ dailyGoal, setGoal, todayHours }) => {
   );
 };
 
-// ==================== MAIN APP ====================
 function App() {
-  const [user, setUser] = useState(null);
-  const [logs, setLogs] = useState([]);
-  const [theme, setTheme] = useState('dark');
+  const [user, setUser] = useState(() => AuthService.getUser());
+  const [logs, setLogs] = useState(() => AuthService.getUser() ? [] : getGuestLogs());
+  const [theme, setTheme] = useState(() => savedTheme(AuthService.getUser()));
   const [showAuth, setShowAuth] = useState(false);
-  const [dailyGoal, setDailyGoal] = useState(0);
-  const [achievements, setAchievements] = useState({
-    firstEntry: false, streak3: false, streak7: false, hours10: false, hours50: false, hours100: false
+  const [dailyGoal, setDailyGoal] = useState(() => {
+    const goal = Number(localStorage.getItem('dailyGoal:guest') || 0);
+    return Number.isFinite(goal) && goal >= 0 && goal <= 24 ? goal : 0;
   });
-  
-  // Initialize
+  const [isLoadingData, setIsLoadingData] = useState(() => Boolean(AuthService.getUser()));
+  const [appError, setAppError] = useState('');
+
   useEffect(() => {
-    const savedUser = AuthService.getUser();
-    if (savedUser) setUser(savedUser);
-    
-    const savedLogs = JSON.parse(localStorage.getItem('studyLogs') || '[]');
-    setLogs(savedLogs);
-    
-    const savedGoal = parseFloat(localStorage.getItem('studyGoal') || '0');
-    setDailyGoal(savedGoal);
-    
-    const savedTheme = localStorage.getItem('theme') || 'dark';
-    setTheme(savedTheme);
-    document.body.className = savedTheme === 'dark' ? 'dark' : 'light';
-    
-    const savedAchievements = JSON.parse(localStorage.getItem('achievements') || '{}');
-    setAchievements(a => ({ ...a, ...savedAchievements }));
-  }, []);
-  
-  // Stats
-  const today = new Date().toISOString().split('T')[0];
-  const todayHours = logs.filter(l => l.date === today).reduce((s, l) => s + l.hours, 0);
-  const subjects = [...new Set(logs.map(l => l.displaySubject))];
-  const totalHours = logs.reduce((s, l) => s + l.hours, 0);
-  
-  // Check achievements
+    document.body.className = theme;
+    localStorage.setItem(themeKey(user), theme);
+  }, [theme, user?.id]);
+
   useEffect(() => {
-    const newAchievements = { ...achievements };
-    if (!newAchievements.firstEntry && logs.length >= 1) newAchievements.firstEntry = true;
-    if (!newAchievements.hours10 && totalHours >= 10) newAchievements.hours10 = true;
-    if (!newAchievements.hours50 && totalHours >= 50) newAchievements.hours50 = true;
-    if (!newAchievements.hours100 && totalHours >= 100) newAchievements.hours100 = true;
-    
-    if (Object.keys(newAchievements).some(k => newAchievements[k] !== achievements[k])) {
-      setAchievements(newAchievements);
-      localStorage.setItem('achievements', JSON.stringify(newAchievements));
+    let active = true;
+    if (!user?.id) {
+      localStorage.removeItem('authToken');
+      if (user) setUser(null);
+      setLogs(getGuestLogs());
+      const guestGoal = Number(localStorage.getItem('dailyGoal:guest') || 0);
+      setDailyGoal(Number.isFinite(guestGoal) && guestGoal >= 0 && guestGoal <= 24 ? guestGoal : 0);
+      setTheme(savedTheme(null));
+      setIsLoadingData(false);
+      return () => { active = false; };
     }
-  }, [logs, totalHours]);
-  
+
+    setIsLoadingData(true);
+    Promise.all([AuthService.getProfile(), AuthService.getLogs()])
+      .then(([profile, accountLogs]) => {
+        if (!active) return;
+        const signedInUser = profile.user || profile;
+        localStorage.removeItem('authToken');
+        setUser(signedInUser);
+        localStorage.setItem('currentUser', JSON.stringify(signedInUser));
+        setLogs(Array.isArray(accountLogs) ? accountLogs : []);
+        setDailyGoal(Number(signedInUser.dailyGoal) || 0);
+        setTheme(signedInUser.theme === 'light' ? 'light' : 'dark');
+      })
+      .catch(error => {
+        if (!active) return;
+        if (error.status === 401) {
+          AuthService.logout();
+          setUser(null);
+          setLogs(getGuestLogs());
+          const guestGoal = Number(localStorage.getItem('dailyGoal:guest') || 0);
+          setDailyGoal(Number.isFinite(guestGoal) && guestGoal >= 0 && guestGoal <= 24 ? guestGoal : 0);
+          setTheme(savedTheme(null));
+          setAppError('Your session expired. Please sign in again.');
+        } else {
+          setAppError(error.message || 'Could not load your account data. Refresh to try again.');
+        }
+      })
+      .finally(() => {
+        if (active) setIsLoadingData(false);
+      });
+
+    return () => { active = false; };
+  }, [user?.id]);
+
+  const today = localDateString();
+  const todayHours = logs.filter(log => log.date === today).reduce((sum, log) => sum + Number(log.hours || 0), 0);
+  const subjects = [...new Set(logs.map(log => log.displaySubject || log.subject).filter(Boolean))];
+  const totalHours = logs.reduce((sum, log) => sum + Number(log.hours || 0), 0);
+  const streak = getStreak(logs);
+  const longestStreak = getLongestStreak(logs);
+  const achievements = {
+    firstEntry: logs.length >= 1,
+    streak3: longestStreak >= 3,
+    streak7: longestStreak >= 7,
+    hours10: totalHours >= 10,
+    hours50: totalHours >= 50,
+    hours100: totalHours >= 100
+  };
+  const badgeCount = Object.values(achievements).filter(Boolean).length;
+
   const handleLogin = async (email, password) => {
-    const user = await AuthService.login(email, password);
-    setUser(user);
+    const signedInUser = await AuthService.login(email, password);
+    setAppError('');
+    setUser(signedInUser);
   };
-  
+
   const handleRegister = async (username, email, password, displayName) => {
-    const user = await AuthService.register(username, email, password, displayName);
-    setUser(user);
+    const signedInUser = await AuthService.register(username, email, password, displayName);
+    setAppError('');
+    setUser(signedInUser);
   };
-  
-  const handleLogout = () => {
-    AuthService.logout();
+
+  const handleLogout = async () => {
+    await AuthService.logout();
+    setAppError('');
     setUser(null);
   };
-  
-  const handleAddEntry = (data) => {
-    const newLog = {
-      id: Date.now(),
+
+  const handleAddEntry = async data => {
+    if (user) {
+      const created = await AuthService.addLog(data);
+      setLogs(current => [...current, created]);
+      return;
+    }
+    const created = {
+      id: globalThis.crypto?.randomUUID?.() || String(Date.now()),
       ...data,
       displaySubject: data.subject.charAt(0).toUpperCase() + data.subject.slice(1),
-      hours: parseFloat(data.hours),
-      grade: data.grade ? parseFloat(data.grade) : null,
+      hours: Number(data.hours),
+      grade: data.grade ? Number(data.grade) : null,
       timestamp: new Date().toISOString()
     };
-    const updated = [...logs, newLog];
-    setLogs(updated);
-    localStorage.setItem('studyLogs', JSON.stringify(updated));
+    setLogs(current => {
+      const updated = [...current, created];
+      saveGuestLogs(updated);
+      return updated;
+    });
   };
-  
-  const handleDeleteLog = (id) => {
-    if (confirm('Delete this entry?')) {
-      const updated = logs.filter(l => l.id !== id);
-      setLogs(updated);
-      localStorage.setItem('studyLogs', JSON.stringify(updated));
+
+  const handleDeleteLog = async id => {
+    if (!window.confirm('Delete this entry?')) return;
+    try {
+      if (user) {
+        await AuthService.deleteLog(id);
+        setLogs(current => current.filter(log => log.id !== id));
+      } else {
+        setLogs(current => {
+          const updated = current.filter(log => log.id !== id);
+          saveGuestLogs(updated);
+          return updated;
+        });
+      }
+    } catch (error) {
+      setAppError(error.message);
     }
   };
-  
-  const handleSetGoal = (goal) => {
+
+  const handleSetGoal = async goal => {
+    const previous = dailyGoal;
     setDailyGoal(goal);
-    localStorage.setItem('studyGoal', goal.toString());
+    if (!user) {
+      localStorage.setItem('dailyGoal:guest', String(goal));
+      return;
+    }
+    try {
+      const response = await AuthService.updateProfile({ dailyGoal: goal });
+      if (response.user) setUser(response.user);
+    } catch (error) {
+      setDailyGoal(previous);
+      setAppError(error.message);
+    }
   };
-  
-  const toggleTheme = () => {
-    const newTheme = theme === 'dark' ? 'light' : 'dark';
-    setTheme(newTheme);
-    document.body.className = newTheme;
-    localStorage.setItem('theme', newTheme);
+
+  const toggleTheme = async () => {
+    const previous = theme;
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    if (!user) return;
+    try {
+      const response = await AuthService.updateProfile({ theme: next });
+      if (response.user) setUser(response.user);
+    } catch (error) {
+      setTheme(previous);
+      setAppError(error.message);
+    }
   };
-  
+
   return (
-    <div className={`app ${theme}`}>
-      <Navbar 
-        user={user} 
-        onLoginClick={() => setShowAuth(true)} 
-        onLogout={handleLogout}
-        theme={theme}
-        onThemeToggle={toggleTheme}
-        stats={{ streak: Object.values(achievements).filter(Boolean).length > 0 ? 1 : 0, todayHours: todayHours.toFixed(1), badges: Object.values(achievements).filter(Boolean).length }}
-      />
-      
+    <div className={'app ' + theme}>
+      <Navbar user={user} onLoginClick={() => setShowAuth(true)} onLogout={handleLogout} theme={theme}
+        onThemeToggle={toggleTheme} stats={{ streak, todayHours: todayHours.toFixed(1), badges: badgeCount }} />
       <main className="main-content">
+        {appError && <div className="error-message app-notice" role="alert">{appError}</div>}
+        {isLoadingData && <p className="loading-notice" role="status">Loading your study data…</p>}
         <div className="content-grid">
           <div className="left-column">
-            <StudyForm onAddEntry={handleAddEntry} subjects={subjects} />
-            <LogList logs={logs} onDelete={handleDeleteLog} />
+            <StudyForm onAddEntry={handleAddEntry} subjects={subjects} disabled={isLoadingData} />
+            <LogList logs={logs} onDelete={handleDeleteLog} disabled={isLoadingData} />
           </div>
-          
           <div className="middle-column">
             <Timer />
             <Charts logs={logs} />
           </div>
-          
           <div className="right-column">
             <Goal dailyGoal={dailyGoal} setGoal={handleSetGoal} todayHours={todayHours} />
-            <Streak logs={logs} />
+            <Streak streak={streak} />
             <Badges achievements={achievements} />
             <Summary logs={logs} />
           </div>
         </div>
       </main>
-      
-      <AuthModal 
-        isOpen={showAuth} 
-        onClose={() => setShowAuth(false)} 
-        onLogin={handleLogin}
-        onRegister={handleRegister}
-      />
+      <AuthModal isOpen={showAuth} onClose={() => setShowAuth(false)} onLogin={handleLogin} onRegister={handleRegister} />
     </div>
   );
 }
 
 export default App;
-
